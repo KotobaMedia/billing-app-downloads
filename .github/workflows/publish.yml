@@ -1,0 +1,52 @@
+name: Publish installers
+
+on:
+  push:
+    branches: [installers]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: public-installer-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Verify both installer archives
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS
+          for platform in windows macos; do
+            archive="billing-app-$platform.zip"
+            unzip -tq "$archive"
+            mapfile -t files < <(unzip -Z1 "$archive")
+            [[ ${#files[@]} -eq 1 ]]
+            case "$platform" in
+              windows) [[ "${files[0]}" =~ ^[^/]+\.msi$ ]] ;;
+              macos)   [[ "${files[0]}" =~ ^[^/]+\.dmg$ ]] ;;
+            esac
+          done
+
+      - name: Publish the complete release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$(git ls-remote origin refs/heads/installers | cut -f1)" != "$GITHUB_SHA" ]]; then
+            echo "A newer installer snapshot is available."
+            exit 0
+          fi
+          tag="build-$GITHUB_RUN_NUMBER"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == true ]] || exit 0
+          else
+            gh release create "$tag" --draft --target main --title "インストーラー $GITHUB_RUN_NUMBER" \
+              --notes "Windows x64 (MSI) / macOS Apple Silicon (DMG)"
+          fi
+          gh release upload "$tag" billing-app-windows.zip billing-app-macos.zip SHA256SUMS --clobber
+          gh release edit "$tag" --draft=false --latest
